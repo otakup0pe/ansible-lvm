@@ -38,10 +38,73 @@ def test_encrypted_volume_is_open_without_staged_key(host):
     assert not host.file("/var/cache/ansible-lvm/molecule").exists
 
 
-def test_encrypted_volume_can_be_excluded_from_local_filesystems(host):
-    result = host.run("systemctl show --property=Before --value srv-encrypted.mount")
-    assert result.rc == 0
-    assert "local-fs.target" not in set(result.stdout.split())
+def _managed_mountpoints(host):
+    """Mount points this role put in fstab, read back from fstab."""
+    found = []
+    for line in host.file("/etc/fstab").content_string.splitlines():
+        fields = line.split()
+        if len(fields) >= 4 and fields[1].startswith("/srv/"):
+            found.append(fields[1])
+    return sorted(found)
+
+
+def _mount_unit(host, mountpoint):
+    escaped = host.run("systemd-escape --path --suffix=mount %s", mountpoint)
+    assert escaped.rc == 0, escaped.stderr
+    return escaped.stdout.strip()
+
+
+def _unit_property(host, unit, prop):
+    shown = host.run("systemctl show --property=%s --value %s", prop, unit)
+    assert shown.rc == 0, shown.stderr
+    return shown.stdout.strip()
+
+
+def test_every_managed_fstab_entry_has_a_generated_mount_unit(host):
+    """An fstab line systemd never parsed is a mount that never happens.
+
+    Nothing else here distinguishes the two: `systemctl show` exits 0 and
+    prints an empty value for a unit that does not exist, so any assertion
+    phrased as "property X is absent" is satisfied by a missing unit too.
+
+    ⛔ Do NOT extend this to local-fs.target ordering. Under container
+    systemd the fstab generator emits the .mount units but creates no
+    local-fs.target.requires/ directory at all, so neither the inclusion
+    nor the exclusion of local-fs.target is observable here -- an
+    assertion either way is green regardless of what the role did.
+    """
+    mountpoints = _managed_mountpoints(host)
+    assert mountpoints, "no role-managed fstab entries to check"
+
+    for mountpoint in mountpoints:
+        unit = _mount_unit(host, mountpoint)
+        assert _unit_property(host, unit, "LoadState") == "loaded", unit
+        assert _unit_property(host, unit, "UnitFileState") == "generated", (
+            f"{unit} is not generated from fstab, so the fstab entry for "
+            f"{mountpoint} is not what systemd is acting on"
+        )
+
+
+def test_mount_options_carry_no_duplicate_or_contradictory_flags(host):
+    """`boot: false` APPENDS noauto to whatever `mount_opts` already says.
+
+    So declaring noauto in mount_opts as well yields it twice in one
+    options field, which systemd's fstab parsing and strict validators
+    reject -- and the duplicate survives re-converges because the module
+    compares the whole string.
+    """
+    mountpoints = _managed_mountpoints(host)
+    assert mountpoints, "no role-managed fstab entries to check"
+
+    for mountpoint in mountpoints:
+        options = _fstab_options(host, mountpoint)
+        for flag in ("noauto", "nofail", "auto", "defaults"):
+            assert options.count(flag) <= 1, (
+                f"{mountpoint} repeats {flag!r} in its options: {options}"
+            )
+        assert not ("auto" in options and "noauto" in options), (
+            f"{mountpoint} declares both auto and noauto: {options}"
+        )
 
 
 def test_plain_volume_boot_and_mount_opts_are_honoured(host):
