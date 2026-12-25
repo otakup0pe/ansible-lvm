@@ -6,6 +6,7 @@ lvm_encfs: []
 #   vg: asd
 #   key: asdd
 lvm_plain: []
+lvm_resize_mounted_encrypted_only: false
 lvm_crypt_suffix: 'crypto'
 lvm_key_source: "{{ playbook_dir }}/files"
 lvm_key_dest: "/var/cache/ansible-lvm"

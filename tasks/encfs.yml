@@ -62,9 +62,12 @@
         dest: "{{lvm_key_dest}}/{{item.item.key}}"
         mode: "0600"
       when: >-
-        item.failed_when_result or (
-          item.item.mnt + '-' + lvm_crypt_suffix in ansible_facts['lvm']['lvs'] and
-          item.item.size|float != ansible_facts['lvm']['lvs'][item.item.mnt + '-' + lvm_crypt_suffix]['size_g']|float
+        (item.item.resize_active_mapper | default(false) | bool)
+        if lvm_resize_mounted_encrypted_only | bool else (
+          item.failed_when_result or (
+            item.item.mnt + '-' + lvm_crypt_suffix in ansible_facts['lvm']['lvs'] and
+            item.item.size|float != ansible_facts['lvm']['lvs'][item.item.mnt + '-' + lvm_crypt_suffix]['size_g']|float
+          )
         )
       loop: "{{mnt_check.results}}"
       no_log: true
@@ -78,7 +81,9 @@
         name: "{{item.item.mnt}}"
         state: "opened"
       loop: "{{mnt_check.results}}"
-      when: item.failed_when_result
+      when:
+        - not lvm_resize_mounted_encrypted_only | bool
+        - item.failed_when_result
       loop_control:
         label: "volume - {{item.item.mnt}}"
 
@@ -90,9 +95,12 @@
       loop_control:
         label: "volume - {{item.mnt}}"
       when: >-
-        item.mnt + '-' + lvm_crypt_suffix in ansible_facts['lvm']['lvs']
-        and item.size|float != (ansible_facts['lvm']['lvs']
-          [item.mnt + '-' + lvm_crypt_suffix]['size_g'])|float
+        (item.resize_active_mapper | default(false) | bool)
+        if lvm_resize_mounted_encrypted_only | bool else (
+          item.mnt + '-' + lvm_crypt_suffix in ansible_facts['lvm']['lvs']
+          and item.size|float != (ansible_facts['lvm']['lvs']
+            [item.mnt + '-' + lvm_crypt_suffix]['size_g'])|float
+        )
   always:
     - name: "remove luks key from disk"
       ansible.builtin.file:
@@ -117,6 +125,7 @@
     path: "{{item.mnt_prefix|default(lvm_default_mnt_prefix)}}/{{item.mnt}}"
     state: directory
   with_items: "{{lvm_encfs}}"
+  when: not lvm_resize_mounted_encrypted_only | bool
   loop_control:
     label: "volume - {{item.mnt}}"
 
@@ -130,6 +139,7 @@
     src: "/dev/mapper/{{item.item.mnt}}"
     state: "{{ item.item.mount_state | default('mounted') }}"
   loop: "{{mnt_check.results}}"
+  when: not lvm_resize_mounted_encrypted_only | bool
   loop_control:
     label: "volume - {{item.item.mnt}}"
 
